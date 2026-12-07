@@ -19,6 +19,10 @@ concurrency:
 
 jobs:
   test:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [cercas, '1', '2', '3', '4', '5', '6', '7', '8']
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -31,12 +35,17 @@ jobs:
       - name: Test the repository
         env:
           NODE_OPTIONS: --max-old-space-size=6144
+          TEST_PART: ${{ matrix.part }}
         run: |
           set -euo pipefail
           corepack enable
           pnpm install --frozen-lockfile
-          pnpm test:unit
-          bash -n ops/deploy/deploy.sh
+          if [[ "$TEST_PART" == cercas ]]; then
+            pnpm test:unit --project cercas
+            bash -n ops/deploy/deploy.sh
+          else
+            pnpm test:unit --project produto --shard="$TEST_PART/8"
+          fi
 
   build:
     needs: test
