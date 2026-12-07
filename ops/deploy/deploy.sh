@@ -23,11 +23,16 @@ revision_from() {
   printf '%s\n' "$rev"
 }
 
+record_revisions() {
+  printf '%s\n' "$1" "$2" > "$state/revisions.new"
+  mv -f -- "$state/revisions.new" "$state/revisions"
+}
+
 compose() {
   local rev=$1
   shift
   local dir="$state/releases/$rev"
-  APP_VERSION="$rev" SUPABASE_SSL_ROOT_CERT="$CRM_CA" docker compose \
+  APP_VERSION="$rev" SUPABASE_SSL_ROOT_CERT="$CRM_CA" LOCAL_ENV_FILE=.env docker compose \
     --project-name "$project" --project-directory "$CRM_CHECKOUT" --env-file "$CRM_CHECKOUT/.env" \
     -f "$dir/docker-compose.local.yml" -f "$dir/docker-compose.supabase-ca.yml" \
     -f "$dir/compose.private.yml" "$@"
@@ -43,7 +48,7 @@ activate() {
   local attempt
   compose "$rev" config --format json |
     python3 -c 'import json,sys; services=json.load(sys.stdin)["services"]; assert all(port.get("host_ip")=="127.0.0.1" for service in services.values() for port in service.get("ports",[]))' || return 1
-  compose "$rev" up -d --no-build --pull never --wait --wait-timeout 260 || return 1
+  compose "$rev" up -d --no-build --pull never --remove-orphans --wait --wait-timeout 260 || return 1
   for attempt in {1..8}; do
     if healthy "$rev"; then return 0; fi
     sleep 5
@@ -91,19 +96,30 @@ stage_release() {
 if [[ "${1:-}" == init ]]; then
   initial=${2:?Pass the currently running Git SHA}
   valid_revision "$initial"
-  [[ ! -e "$state/current" ]]
+  [[ ! -e "$state/revisions" && ! -e "$state/current" ]]
   healthy "$initial"
   install -d -m 0700 "$state/releases/$initial"
   install -m 0600 "$CRM_CHECKOUT/docker-compose.local.yml" "$state/releases/$initial/"
   install -m 0600 "$CRM_CHECKOUT/docker-compose.supabase-ca.yml" "$state/releases/$initial/"
   install -m 0600 "${CRM_INITIAL_OVERLAY:?Set CRM_INITIAL_OVERLAY to the existing private Compose overlay}" \
     "$state/releases/$initial/compose.private.yml"
-  record current "$initial"
+  record_revisions "$initial" ""
   printf 'Registered the existing healthy release %s.\n' "$initial"
   exit 0
 fi
 
-current=$(revision_from current)
+# Import the registration made by the initial release of this deploy script.
+if [[ ! -e "$state/revisions" ]]; then
+  current=$(revision_from current)
+  previous=""
+  if [[ -f "$state/previous" ]]; then previous=$(revision_from previous); fi
+  record_revisions "$current" "$previous"
+fi
+mapfile -t releases < "$state/revisions"
+current=${releases[0]}
+previous=${releases[1]:-}
+valid_revision "$current"
+[[ -z "$previous" ]] || valid_revision "$previous"
 
 if [[ -e "$state/pending" ]]; then
   pending=$(revision_from pending)
@@ -116,14 +132,16 @@ fi
 
 case "${1:-check}" in
   rollback)
-    previous=$(revision_from previous)
+    valid_revision "$previous"
     : > "$state/hold"
+    record pending "$previous"
     if activate "$previous"; then
-      record previous "$current"
-      record current "$previous"
+      record_revisions "$previous" "$current"
+      rm -f -- "$state/pending"
       printf 'Rolled back to %s. Automatic updates are paused.\n' "$previous"
     else
       activate "$current"
+      rm -f -- "$state/pending"
       exit 1
     fi
     exit 0
@@ -153,8 +171,7 @@ latest_line=$(git ls-remote --exit-code "https://github.com/$repo.git" refs/head
 
 record pending "$candidate"
 if activate "$candidate"; then
-  record previous "$current"
-  record current "$candidate"
+  record_revisions "$candidate" "$current"
   rm -f -- "$state/pending" "$state/failed"
   printf 'Deployed %s and verified its health.\n' "$candidate"
   # Keep the active and rollback images. Restrict cleanup to these project image names.

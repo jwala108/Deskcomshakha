@@ -12,7 +12,7 @@ The private setup binds the CRM to port 3000 on loopback. Users connect over SSH
 | Runtime credentials | `.env` in the deployment checkout, with mode `0600`. Preserve Supabase credentials, encryption keys, WAHA keys, and internal tokens. |
 | Supabase CA | The verified certificate referenced by `CRM_CA` in the host configuration. |
 | Persistent WAHA state | Named volumes `deskcomshakha_waha-data` and `deskcomshakha_waha-media`. |
-| Release state | `/var/lib/deskcomshakha-deploy`, including the current and previous revisions and their Compose files. Retain both sets of images or their release URLs. |
+| Release state | `/var/lib/deskcomshakha-deploy`, including the current and previous revisions and their Compose files. Retain both sets of images or their release URLs, plus each release’s three Compose snapshots under `releases/<commit>`. The initial live commit predates the portable overlay, so include its registered snapshot in the backup. |
 | Hosted data | Supabase Postgres, Auth, and Storage. Keep independent backups and secure records of provider settings and credentials. |
 
 ## Automatic deployment and rollback
@@ -47,10 +47,21 @@ Once there is a previous revision, run the same script with the same environment
 1. Record the current and previous revisions, image IDs, volumes, and application callback URLs. Export any images without published artifacts using `docker save`.
 2. Put the existing `.env`, CA certificate, and release state in an encrypted off-server backup. Verify you can recover the decryption key and secret files.
 3. Back up Supabase roles, schema, and data using the [Supabase backup and restore procedure](https://supabase.com/docs/guides/platform/migrating-within-supabase/backup-restore). Back up Storage bucket objects separately. Retain the Auth settings and external provider credentials securely. Test database restore in an isolated project. The normal VPS move below keeps the same hosted project.
-4. Stop the deployment timer, drain background jobs, and stop the source stack using its normal Compose command. Keep the source stopped through the cutover so a single set of workers and WhatsApp sessions can write. Use an absolute private directory for `BACKUP`.
+4. Stop the deployment timer and wait for any in-progress deployment to finish. Drain background jobs, then stop the source stack with the Compose files from the running revision. Keep it stopped through cutover so only one set of workers and WhatsApp sessions can write. Set `BACKUP` and `CRM_CHECKOUT` to private absolute paths, `CRM_CA` to the current certificate, and `REV` to the running commit.
 
 ~~~bash
-sudo systemctl stop deskcomshakha-deploy.timer deskcomshakha-deploy.service
+(
+set -euo pipefail
+sudo systemctl stop deskcomshakha-deploy.timer
+if systemctl is-active --quiet deskcomshakha-deploy.service; then
+  printf 'Wait for the active deployment to finish before archiving.\n' >&2
+  exit 1
+fi
+RELEASE_DIR="/var/lib/deskcomshakha-deploy/releases/$REV"
+sudo env "APP_VERSION=$REV" "SUPABASE_SSL_ROOT_CERT=$CRM_CA" LOCAL_ENV_FILE=.env \
+  docker compose -p deskcomshakha --project-directory "$CRM_CHECKOUT" \
+  --env-file "$CRM_CHECKOUT/.env" -f "$RELEASE_DIR/docker-compose.local.yml" \
+  -f "$RELEASE_DIR/docker-compose.supabase-ca.yml" -f "$RELEASE_DIR/compose.private.yml" stop
 umask 077
 mkdir -p "$BACKUP"
 for volume in deskcomshakha_waha-data deskcomshakha_waha-media; do
@@ -61,17 +72,20 @@ for volume in deskcomshakha_waha-data deskcomshakha_waha-media; do
   gzip -t "$BACKUP/$volume.tar.gz"
 done
 (cd "$BACKUP" && sha256sum deskcomshakha_waha-{data,media}.tar.gz > WAHA-SHA256SUMS)
+)
 ~~~
 
 Transfer the archives and configuration over SSH or through encrypted storage. Keep a second encrypted copy off both hosts.
 
 ## Restore and cut over on Hostinger
 
-1. Provision an amd64 Linux VPS with Docker Engine and current Docker Compose. Clone this repository and check out the same revision as the source. Load the three images from the verified release or the source export. Pull the WAHA, Redis, and Redis HTTP bridge images named by that revision.
+1. Provision an amd64 Linux VPS with Docker Engine and current Docker Compose. Clone this repository. Restore the saved deployment state, or at minimum the exact three Compose snapshots for the running Git revision. Load the three images from the verified release or the source export. Load the previous revision’s images as well if you are preserving rollback state. Pull the WAHA, Redis, and Redis HTTP bridge images named by those snapshots.
 2. Transfer `.env` and the Supabase CA. Keep `.env` at mode `0600`. Retain the Supabase URLs, credentials, same Compose project name, and internal WAHA hostnames.
 3. Verify the backup checksums. Restore the WAHA archives into new empty volumes using the same names.
 
 ~~~bash
+(
+set -euo pipefail
 (cd "$BACKUP" && sha256sum -c WAHA-SHA256SUMS)
 for volume in deskcomshakha_waha-data deskcomshakha_waha-media; do
   if sudo docker volume inspect "$volume" >/dev/null 2>&1; then
@@ -85,21 +99,22 @@ for volume in deskcomshakha_waha-data deskcomshakha_waha-media; do
     --mount "type=volume,src=$volume,dst=/restore" \
     alpine:3.20 tar -C /restore -xzf - < "$BACKUP/$volume.tar.gz"
 done
+)
 ~~~
 
-4. Keep the source stopped. Set `REV` to the restored SHA and `CRM_CA` to the destination certificate path. Start Compose from the target checkout.
+4. Keep the source stopped. Set `REV` to the restored SHA and `CRM_CA` to the destination certificate path. Set `RELEASE_DIR` to the directory with the three restored Compose snapshots for `REV`. Start Compose from the target checkout using those snapshots.
 
 ~~~bash
-sudo env "APP_VERSION=$REV" "SUPABASE_SSL_ROOT_CERT=$CRM_CA" \
-  docker compose -p deskcomshakha --env-file .env \
-  -f docker-compose.local.yml -f docker-compose.supabase-ca.yml \
-  -f ops/deploy/compose.private.yml up -d --no-build --pull never --wait
+sudo env "APP_VERSION=$REV" "SUPABASE_SSL_ROOT_CERT=$CRM_CA" LOCAL_ENV_FILE=.env \
+  docker compose -p deskcomshakha --project-directory "$PWD" --env-file .env \
+  -f "$RELEASE_DIR/docker-compose.local.yml" -f "$RELEASE_DIR/docker-compose.supabase-ca.yml" \
+  -f "$RELEASE_DIR/compose.private.yml" up -d --no-build --pull never --wait
 curl -fsS http://127.0.0.1:3000/api/v1/health
 ~~~
 
 5. Verify SSH forwarding, admin login, an existing record and attachment, background jobs, WhatsApp session status, and one controlled inbound and outbound message. If pairing was lost, scan a fresh QR code. Keep the old workers and WhatsApp bridge stopped.
 6. If there is a public domain, update DNS and TLS after the new host is ready. Update application URLs, Supabase Auth redirects, and callback allowlists as needed. Verify Meta, OAuth, payment, and other public callbacks with the provider.
-7. Register the healthy release on the destination and enable its deployment timer. Keep the old VPS inactive during the rollback window.
+7. If you restored the saved deployment state and both image sets, verify its current revision matches the healthy release and enable the timer. If you are starting with empty deployment state, run `init` first with the restored Compose overlay and the matching base files, then enable the timer. Keep the old VPS inactive during the rollback window.
 
 ## Roll back the VPS move
 
