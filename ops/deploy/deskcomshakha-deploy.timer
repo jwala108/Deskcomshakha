@@ -1,0 +1,11 @@
+[Unit]
+Description=Check GitHub for a new Deskcomshakha deployment
+
+[Timer]
+OnBootSec=90s
+OnUnitActiveSec=2min
+AccuracySec=15s
+Unit=deskcomshakha-deploy.service
+
+[Install]
+WantedBy=timers.target
