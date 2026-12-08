@@ -131,7 +131,7 @@ describe("nome do arquivo de códigos de recuperação", () => {
   it("deriva o prefixo da marca, sem acento e sem espaço", () => {
     expect(prefixoDoArquivo("Vendas Turbo")).toBe("vendas-turbo");
     expect(prefixoDoArquivo("Ótima Gestão")).toBe("otima-gestao");
-    expect(prefixoDoArquivo(DEFAULT_APP_NAME)).toBe("nexelay-crm");
+    expect(prefixoDoArquivo(DEFAULT_APP_NAME)).toBe("nexelay");
   });
 
   it("não devolve hífen pendurado nem repetido", () => {
@@ -357,7 +357,7 @@ const MARCA_CONGELADA: Record<string, EntradaDeMarca> = {
   },
 
   // ─── PADRAO — a marca padrão precisa existir em algum lugar. ───
-  // A definição de `DEFAULT_APP_NAME` em `lib/branding.ts` hoje é "Nexelay CRM":
+  // A definição de `DEFAULT_APP_NAME` em `lib/branding.ts` hoje é "Nexelay":
   // a palavra "deskcomm" não aparece mais fora de comentário, então o arquivo
   // sumiu da catraca de marca. (A catraca só encolhe: quando a linha perdeu
   // ocorrência, ela sai — é o que `lib/branding.ts` está fazendo agora.)
