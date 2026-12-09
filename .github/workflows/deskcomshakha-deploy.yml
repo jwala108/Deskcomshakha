@@ -1,0 +1,122 @@
+name: Deskcomshakha deployment
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/deskcomshakha-deploy.yml'
+      - 'ops/deploy/**'
+      - 'MIGRATION.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deskcomshakha-deploy-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [cercas, '1', '2', '3', '4', '5', '6', '7', '8']
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Test the repository
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
+          TEST_PART: ${{ matrix.part }}
+        run: |
+          set -euo pipefail
+          corepack enable
+          pnpm install --frozen-lockfile
+          if [[ "$TEST_PART" == cercas ]]; then
+            pnpm test:unit --project cercas
+            bash -n ops/deploy/deploy.sh
+          else
+            pnpm test:unit --project produto --shard="$TEST_PART/8"
+          fi
+
+  build:
+    needs: test
+    strategy:
+      matrix:
+        include:
+          - service: app
+            dockerfile: Dockerfile
+          - service: worker
+            dockerfile: Dockerfile.worker
+          - service: scheduler
+            dockerfile: Dockerfile.scheduler
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build the image from this commit
+        env:
+          SERVICE: ${{ matrix.service }}
+          DOCKERFILE: ${{ matrix.dockerfile }}
+        run: |
+          set -euo pipefail
+          args=(--build-arg "APP_VERSION=$GITHUB_SHA")
+          if [[ "$SERVICE" == app ]]; then args+=(--build-arg NODE_HEAP_MB=6144); fi
+          docker build "${args[@]}" -f "$DOCKERFILE" -t "deskcomshakha-$SERVICE:$GITHUB_SHA" .
+      - name: Bundle release files
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          SERVICE: ${{ matrix.service }}
+        run: |
+          set -euo pipefail
+          mkdir bundle
+          docker save "deskcomshakha-$SERVICE:$GITHUB_SHA" | gzip -1 > "bundle/$SERVICE.tar.gz"
+          if [[ "$SERVICE" == app ]]; then
+            tar -czf bundle/compose-config.tar.gz docker-compose.local.yml docker-compose.supabase-ca.yml ops/deploy/compose.private.yml
+          fi
+      - name: Upload release files for publishing
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: deployment-${{ matrix.service }}
+          path: bundle/
+          compression-level: 0
+          retention-days: 1
+
+  publish:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: deployment-*
+          merge-multiple: true
+          path: bundle
+      - name: Publish a complete release for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          (cd bundle && sha256sum app.tar.gz worker.tar.gz scheduler.tar.gz compose-config.tar.gz > SHA256SUMS)
+          tag="deploy-$GITHUB_SHA"
+          # A failed upload stays draft. An existing published release is immutable by convention.
+          if draft=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft); then
+            [[ "$draft" == true ]] || exit 0
+            gh release upload "$tag" bundle/* --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$tag" bundle/* --draft --prerelease --target "$GITHUB_SHA" --title "Deskcomshakha $GITHUB_SHA" --repo "$GITHUB_REPOSITORY"
+          fi
+          gh release edit "$tag" --draft=false --latest=false --repo "$GITHUB_REPOSITORY"

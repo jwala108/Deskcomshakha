@@ -1,0 +1,18 @@
+services:
+  app:
+    image: "deskcomshakha-app:${APP_VERSION:?set APP_VERSION to the Git commit}"
+    ports: !override
+      - "127.0.0.1:3000:3000"
+  worker:
+    image: "deskcomshakha-worker:${APP_VERSION:?set APP_VERSION to the Git commit}"
+  scheduler:
+    image: "deskcomshakha-scheduler:${APP_VERSION:?set APP_VERSION to the Git commit}"
+    env_file: !reset []
+  redis:
+    image: redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+  waha:
+    image: devlikeapro/waha@sha256:2fc1787ddbd343ed2e7d59482846d1b22aa5ca134e29aa8d42d0e88c54e24779
+    ports: !reset []
+    environment:
+      WHATSAPP_HOOK_URL: http://app:3000/api/v1/webhooks/waha
+      WAHA_DASHBOARD_ENABLED: "false"

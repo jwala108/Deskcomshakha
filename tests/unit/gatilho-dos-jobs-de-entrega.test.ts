@@ -65,6 +65,18 @@ const DIR = join(process.cwd(), ".github/workflows");
  */
 const GATILHO_ESPERADO: Record<string, { condicao: string | null; efeito: string }> = {
   // --- a cadeia que leva o conserto até a VPS ---------------------------------
+  "deskcomshakha-deploy.yml::test": {
+    condicao: null,
+    efeito: "As partes da suíte precisam passar antes de construir qualquer imagem do fork.",
+  },
+  "deskcomshakha-deploy.yml::build": {
+    condicao: null,
+    efeito: "Produz as imagens do app, worker e scheduler do mesmo commit testado.",
+  },
+  "deskcomshakha-deploy.yml::publish": {
+    condicao: "github.ref == 'refs/heads/main' && github.event_name != 'pull_request'",
+    efeito: "Publica o conjunto completo para a VPS somente na main, depois dos testes e builds.",
+  },
   "release.yml::abrir-pr-de-release": {
     condicao: "github.event_name == 'workflow_dispatch'",
     efeito:

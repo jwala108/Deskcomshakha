@@ -52,6 +52,9 @@ const DIR = join(process.cwd(), ".github/workflows");
  * acrescente, e acrescentar sem razão é visível em code review.
  */
 const ESCRITA_JUSTIFICADA: Record<string, string> = {
+  "deskcomshakha-deploy.yml::contents: write":
+    "publica os artefatos testados da main como uma release do fork; o privilégio fica " +
+    "apenas no job de publicação, separado dos jobs que executam código do checkout",
   "publish-image.yml::packages: write":
     "publica a imagem do app no GHCR — é o artefato que o self-hoster instala",
   "vigia-de-colisao.yml::pull-requests: write":
