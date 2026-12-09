@@ -19,6 +19,11 @@
 #
 # Domain: set it in Coolify → Domains for service `app` with port 3000, e.g.
 # https://crm.example.com:3000. Coolify writes the Traefik labels.
+# No custom Traefik labels here: Coolify attaches every middleware declared on
+# the container to its own routers (measured: an ipallowlist meant only for the
+# WAHA webhook path turned the whole site into 403). The webhook is still
+# refused from the internet by the app itself (chegouPelaBorda,
+# lib/http/ip-do-cliente.ts) plus the HMAC check.
 #
 # Images are published by CI (publish-image.yml). The deploy workflow pins
 # APP_IMAGE / WORKER_IMAGE / SCHEDULER_IMAGE to the commit's `sha-xxxxxxx` tag,
@@ -55,16 +60,6 @@ services:
       timeout: 5s
       retries: 15
       start_period: 40s
-    labels:
-      # The WAHA webhook only accepts calls from inside the stack (waha → app:3000).
-      # From the internet it gets 403, as the kit's Caddy/Traefik setup does.
-      - "traefik.http.routers.deskcomm-waha-block.rule=Host(`${DOMAIN:?}`) && Path(`/api/v1/webhooks/waha`)"
-      - "traefik.http.routers.deskcomm-waha-block.entrypoints=https"
-      - "traefik.http.routers.deskcomm-waha-block.tls.certresolver=letsencrypt"
-      - "traefik.http.routers.deskcomm-waha-block.priority=1000"
-      - "traefik.http.routers.deskcomm-waha-block.middlewares=deskcomm-deny"
-      - "traefik.http.routers.deskcomm-waha-block.service=noop@internal"
-      - "traefik.http.middlewares.deskcomm-deny.ipallowlist.sourcerange=192.0.2.1/32"
     logging: *default-logging
 
   worker:
