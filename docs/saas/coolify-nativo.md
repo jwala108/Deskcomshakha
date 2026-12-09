@@ -46,3 +46,7 @@ merge to `main` → CI publishes images (`main`, `latest`, `sha-xxxxxxx`) →
 
 Two workers on the same database send every message twice. To test a new copy
 next to a running one, set `WORKER_REPLICAS=0`, `SCHEDULER_REPLICAS=0` and `WAHA_REPLICAS=0`.
+
+## Status
+
+Production moved to this flow on 2026-12-09. The old kit install on the VM is stopped (not deleted). Auto-deploy first exercised by merging this note.
