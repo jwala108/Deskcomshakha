@@ -1,0 +1,170 @@
+# Fork only: production deploy to the Coolify Docker Compose Application
+# (docker-compose.coolify.yml). Runbook: docs/saas/coolify-nativo.md
+#
+# Order, same as hostgator-setup-kit/update.sh: backup → database → app.
+#   1. pg_dump of the database, encrypted, kept as a workflow artifact
+#   2. supabase/baseline.sql re-applied with the kit's own reaplicar_baseline
+#      (idempotent, retries on lock/connection disputes, fails on real errors)
+#   3. APP/WORKER/SCHEDULER images pinned to this commit's sha-xxxxxxx tag in
+#      Coolify, then Coolify deploys and the domain is checked (/app → 307)
+# A failure in 1 or 2 stops before Coolify is touched.
+#
+# Off until the repository variable COOLIFY_APP_UUID exists.
+# Secrets: COOLIFY_DEPLOY_TOKEN, SUPABASE_DB_URL (Session pooler), BACKUP_PASSPHRASE
+# Variables: COOLIFY_URL, COOLIFY_APP_UUID, APP_URL
+
+name: Deploy (Coolify)
+
+on:
+  workflow_run:
+    workflows: ["Publicar imagem Docker (GHCR)"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: "Commit to deploy (full sha). Empty = top of main. Its images must exist."
+        required: false
+        default: ""
+
+concurrency:
+  group: deploy-coolify
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    if: >-
+      vars.COOLIFY_APP_UUID != '' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_branch == 'main'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      COOLIFY_URL: ${{ vars.COOLIFY_URL }}
+      COOLIFY_APP_UUID: ${{ vars.COOLIFY_APP_UUID }}
+      APP_URL: ${{ vars.APP_URL }}
+    steps:
+      - name: Which commit
+        id: alvo
+        env:
+          INPUT_SHA: ${{ github.event.inputs.sha }}
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          sha="${INPUT_SHA:-${RUN_SHA:-$GITHUB_SHA}}"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "tag=sha-${sha::7}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.alvo.outputs.sha }}
+
+      - name: Images for this commit exist
+        env:
+          TAG: ${{ steps.alvo.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          echo "${GH_TOKEN}" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin >/dev/null
+          for img in deskcommcrm deskcomm-worker deskcomm-scheduler; do
+            docker buildx imagetools inspect "ghcr.io/${GITHUB_REPOSITORY_OWNER}/${img}:${TAG}" >/dev/null \
+              || { echo "::error::ghcr.io/${GITHUB_REPOSITORY_OWNER}/${img}:${TAG} not found"; exit 1; }
+          done
+
+      - name: Supabase CA
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ca"
+          curl -fsSL -o "$RUNNER_TEMP/ca/prod-ca-2021.crt" \
+            https://supabase-downloads.s3-ap-southeast-1.amazonaws.com/prod/ssl/prod-ca-2021.crt
+          echo "SUPABASE_SSL_ROOT_CERT=$RUNNER_TEMP/ca/prod-ca-2021.crt" >> "$GITHUB_ENV"
+
+      - name: 1. Backup (encrypted)
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          [ -n "$SUPABASE_DB_URL" ] && [ -n "$BACKUP_PASSPHRASE" ] \
+            || { echo "::error::SUPABASE_DB_URL / BACKUP_PASSPHRASE secret missing"; exit 1; }
+          KIT_DIR="$PWD/hostgator-setup-kit"
+          source hostgator-setup-kit/_common.sh
+          mkdir -p "$RUNNER_TEMP/backup"
+          out="$RUNNER_TEMP/backup/db-$(date -u +%Y%m%dT%H%M%SZ).sql.gz.enc"
+          pg_container postgres:17-alpine pg_dump "$(url_do_schema)" --no-owner --no-privileges \
+            | gzip -9 \
+            | openssl enc -aes-256-cbc -pbkdf2 -salt -pass env:BACKUP_PASSPHRASE -out "$out"
+          [ "$(stat -c %s "$out")" -gt 1000 ] || { echo "::error::backup is empty"; exit 1; }
+          ls -la "$RUNNER_TEMP/backup"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: db-backup-${{ steps.alvo.outputs.tag }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/backup/
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: 2. Database (supabase/baseline.sql)
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          set -euo pipefail
+          KIT_DIR="$PWD/hostgator-setup-kit"
+          source hostgator-setup-kit/_common.sh
+          pg_container postgres:17-alpine psql "$(url_do_schema)" -c \
+            "create extension if not exists vector with schema public; create extension if not exists citext with schema public; create extension if not exists pg_trgm with schema public;" \
+            >/dev/null 2>&1 || true
+          log="$RUNNER_TEMP/banco.log"
+          if reaplicar_baseline "$PWD/supabase/baseline.sql" "$log"; then
+            echo "database updated (pass $BASELINE_PASSADAS)"
+          else
+            echo "::error::baseline did not apply cleanly; Coolify was NOT touched"
+            listar_erros_do_banco "$BASELINE_INESPERADO" 40
+            exit 1
+          fi
+
+      - name: 3. Pin images in Coolify and deploy
+        env:
+          TOKEN: ${{ secrets.COOLIFY_DEPLOY_TOKEN }}
+          TAG: ${{ steps.alvo.outputs.tag }}
+        run: |
+          set -euo pipefail
+          api() { curl -fsS -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" "$@"; }
+          owner="ghcr.io/${GITHUB_REPOSITORY_OWNER}"
+          for pair in "APP_IMAGE=$owner/deskcommcrm:$TAG" "WORKER_IMAGE=$owner/deskcomm-worker:$TAG" "SCHEDULER_IMAGE=$owner/deskcomm-scheduler:$TAG"; do
+            k="${pair%%=*}"; v="${pair#*=}"
+            api -X PATCH "$COOLIFY_URL/api/v1/applications/$COOLIFY_APP_UUID/envs" \
+              -d "{\"key\":\"$k\",\"value\":\"$v\"}" >/dev/null
+            echo "$k → $v"
+          done
+          dep="$(api "$COOLIFY_URL/api/v1/deploy?uuid=$COOLIFY_APP_UUID&force=false" \
+            | python3 -c 'import json,sys; print(json.load(sys.stdin)["deployments"][0]["deployment_uuid"])')"
+          echo "deployment $dep"
+          for i in $(seq 1 90); do
+            st="$(api "$COOLIFY_URL/api/v1/deployments/$dep" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("status",""))')"
+            echo "status: $st"
+            case "$st" in
+              finished) break ;;
+              failed|cancelled*) echo "::error::Coolify deployment $st — see Coolify → Deployments"; exit 1 ;;
+            esac
+            sleep 10
+          done
+          [ "$st" = finished ] || { echo "::error::deployment did not finish in 15 min"; exit 1; }
+
+      - name: 4. Site answers (/ → 200, /app → 307)
+        run: |
+          set -euo pipefail
+          for i in $(seq 1 30); do
+            raiz="$(curl -s -o /dev/null -w '%{http_code}' "$APP_URL/" || true)"
+            app="$(curl -s -o /dev/null -w '%{http_code}' "$APP_URL/app" || true)"
+            echo "/ $raiz   /app $app"
+            [ "$raiz" = 200 ] && [ "$app" = 307 ] && exit 0
+            sleep 10
+          done
+          echo "::error::site did not come back as expected — roll back in Coolify (set the previous sha- tag, redeploy)"
+          exit 1
