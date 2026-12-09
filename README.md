@@ -1007,4 +1007,6 @@ Este é um projeto **self-host**: cada pessoa roda o CRM na **própria infraestr
 
 Siga o desenvolvimento: [Instagram](https://www.instagram.com/melgarafael) · [YouTube](https://www.youtube.com/@melgarafael)
 
+<sub>Auto-deploy testado em 2026-12-09 (teste de pipeline, sem mudança de código).</sub>
+
 </div>
