@@ -137,7 +137,7 @@ jobs:
               -d "{\"key\":\"$k\",\"value\":\"$v\"}" >/dev/null
             echo "$k → $v"
           done
-          dep="$(api "$COOLIFY_URL/api/v1/deploy?uuid=$COOLIFY_APP_UUID&force=false" \
+          dep="$(api -X POST "$COOLIFY_URL/api/v1/deploy?uuid=$COOLIFY_APP_UUID&force=false" \
             | python3 -c 'import json,sys; print(json.load(sys.stdin)["deployments"][0]["deployment_uuid"])')"
           echo "deployment $dep"
           for i in $(seq 1 90); do
