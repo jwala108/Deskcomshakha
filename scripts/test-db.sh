@@ -594,7 +594,11 @@ echo "    ✓ update ok (zero erro na re-aplicação)"
 # este passo o #1578 passou pelos cinco checks e travou toda atualização da
 # v1.61.0 à v1.63.0 (issue #1909).
 echo "==> conferência de isolamento do update.sh (checkout, última release, v1.63.0)"
-bash "$ROOT/scripts/conferir-isolamento-do-kit.sh" "$CONTAINER" "$TEMPLATE"
+# Fork sem release própria: sem a versão fixada o script tenta descobrir a última
+# release pela API e reprova quando não acha (job invariants-majors, 10/12/2026). Fixada, a
+# conferência segue medindo o kit da v1.63.0 e não depende de rede.
+CONFERENCIA_KIT_RELEASE="${CONFERENCIA_KIT_RELEASE:-v1.63.0}" \
+  bash "$ROOT/scripts/conferir-isolamento-do-kit.sh" "$CONTAINER" "$TEMPLATE"
 
 echo "==> banco \`postgres\` a partir do molde (o setupFile o recria a cada arquivo)"
 # Criar aqui, ALÉM do reset por arquivo, tem dois motivos medidos:
