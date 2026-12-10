@@ -94,7 +94,7 @@ worker:
 ### 2. Publicação é ato do CI, e carrega procedência
 
 Imagem nossa só existe se saiu de `.github/workflows/publish-image.yml`. Ela carrega os labels
-OCI — no mínimo `source`, `revision`, `version`, `licenses` — e é construída para `linux/amd64` e `linux/arm64`.
+OCI — no mínimo `source`, `revision`, `version`, `licenses` — e é construída para `linux/amd64` e, **na tag de release**, também `linux/arm64`. Na `main` e em PR só amd64: o VM de produção é x86, e o arm64 da main não encurtava o caminho crítico.
 
 - **Por quê:** duas razões distintas. **(a) Arquitetura:** um `docker build` local pode produzir
   imagem para a plataforma errada; o CI publica manifestos linux/amd64 e linux/arm64 e os testa

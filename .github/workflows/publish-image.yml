@@ -205,7 +205,9 @@ jobs:
             dockerfile: Dockerfile.voice-agent
             title: DeskcommCRM voice agent
         name: [deskcommcrm, deskcomm-worker, deskcomm-scheduler, deskcomm-voice-agent]
-        arch: [amd64, arm64]
+        # arm64 só na TAG (release). Na main e em PR basta amd64: o VM de produção é x86 e
+        # o build arm64 da main roda em paralelo sem encurtar o caminho crítico.
+        arch: ${{ fromJSON(startsWith(github.ref, 'refs/tags/') && '["amd64","arm64"]' || '["amd64"]') }}
 
     steps:
       - uses: actions/checkout@v7
@@ -381,14 +383,17 @@ jobs:
         run: |
           set -euo pipefail
           source hostgator-setup-kit/_manifestos.sh
+          # Na main/PR só existe amd64 (ver matrix); na tag, as duas arquiteturas.
           while IFS= read -r tag; do
             [ -n "$tag" ] || continue
-            docker buildx imagetools create \
-              --tag "$tag" \
-              "${tag}-amd64" \
-              "${tag}-arm64"
-            manifesto_tem_plataforma "$tag" linux/amd64
-            manifesto_tem_plataforma "$tag" linux/arm64
+            if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+              docker buildx imagetools create --tag "$tag" "${tag}-amd64" "${tag}-arm64"
+              manifesto_tem_plataforma "$tag" linux/amd64
+              manifesto_tem_plataforma "$tag" linux/arm64
+            else
+              docker buildx imagetools create --tag "$tag" "${tag}-amd64"
+              manifesto_tem_plataforma "$tag" linux/amd64
+            fi
           done <<< "$TAGS"
 
   # A imagem do app CONSTRÓI e MORRE ao subir? Este job existe porque isso

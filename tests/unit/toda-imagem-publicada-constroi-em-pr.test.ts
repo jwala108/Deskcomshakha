@@ -89,6 +89,16 @@ function jobsDaMatriz(texto = yml): Combinacao[] {
   for (const l of linhas.slice(iMatriz + 1)) {
     if (l.trim() === "" || l.trimStart().startsWith("#")) continue;
     if (!/^ {7,}/.test(l)) break;
+    // Eixo condicional (`${{ fromJSON(… tag …) }}`): lê a união dos dois ramos — toda
+    // combinação que a matriz PODE gerar. arm64 existe só na tag, mas existe.
+    const eixoCondicional = /^ {8}([a-z_]+):\s*\$\{\{\s*fromJSON\(.*\)\s*\}\}\s*$/.exec(l);
+    if (eixoCondicional?.[1]) {
+      const valores = [...l.matchAll(/\[((?:"[a-z0-9_-]+",?\s*)+)\]/g)].flatMap((m) =>
+        [...(m[1] ?? "").matchAll(/"([a-z0-9_-]+)"/g)].map((x) => x[1] ?? ""),
+      );
+      eixos[eixoCondicional[1]] = [...new Set(valores)];
+      continue;
+    }
     const eixo = /^ {8}([a-z_]+):\s*\[(.*)\]\s*$/.exec(l);
     const novoItem = /^ {10}- ([a-z_]+):\s*(.+?)\s*$/.exec(l);
     const campo = /^ {12}([a-z_]+):\s*(.+?)\s*$/.exec(l);
